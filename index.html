@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Classic Object Detection App for Visually Impaired</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.2"></script>
+    <style>
+        body {
+            font-family: 'Georgia', serif;
+            background-color: #f0f0f0; /* Light Gray */
+            color: #333333; /* Dark Gray */
+            margin: 0;
+            padding: 20px;
+            line-height: 1.6;
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background-color: #ffffff; /* White */
+            border: 2px solid #003366; /* Navy Blue */
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+            padding: 30px;
+        }
+        h1 {
+            font-size: 28px;
+            text-align: center;
+            color: #003366; /* Navy Blue */
+            margin-bottom: 20px;
+            text-decoration: underline;
+        }
+        p {
+            font-size: 16px;
+            text-align: center;
+            margin-bottom: 20px;
+            color: #333333; /* Dark Gray */
+        }
+        #tips {
+            font-size: 14px;
+            color: #333333; /* Dark Gray */
+            background-color: #f0f0f0; /* Light Gray */
+            border: 1px solid #003366; /* Navy Blue */
+            border-radius: 5px;
+            padding: 15px;
+            margin-bottom: 20px;
+            text-align: left;
+        }
+        video, canvas {
+            width: 100%;
+            max-width: 640px;
+            border: 2px solid #003366; /* Navy Blue */
+            border-radius: 5px;
+            margin: 20px auto;
+            display: block;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        }
+        button {
+            font-family: 'Georgia', serif;
+            font-size: 14px;
+            padding: 10px 20px;
+            margin: 5px;
+            background-color: #D4AF37; /* Gold */
+            color: #003366; /* Navy Blue */
+            border: 2px solid #003366; /* Navy Blue */
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background-color 0.3s, border-color 0.3s;
+        }
+        button:hover {
+            background-color: #B8860B; /* Darker Gold */
+            border-color: #001122; /* Darker Navy */
+        }
+        #status {
+            margin-top: 20px;
+            font-size: 16px;
+            color: #003366; /* Navy Blue */
+            font-weight: bold;
+            text-align: center;
+        }
+        #debug {
+            font-size: 12px;
+            color: #666666; /* Medium Gray */
+            margin-top: 10px;
+            text-align: center;
+            font-style: italic;
+        }
+        /* Responsive design */
+        @media (max-width: 600px) {
+            .container {
+                padding: 20px;
+            }
+            h1 {
+                font-size: 24px;
+            }
+            button {
+                display: block;
+                width: 100%;
+                margin: 10px 0;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Classic Object Detection App for Visually Impaired</h1>
+        <p>Internet issues fixed! Voice output is great, detection improved. Follow steps below.</p>
+        <div id="tips">
+            <strong>Tips for Better Detection:</strong> Show objects clearly in good light. Small items like pens may be misclassified if not in the model's classes (e.g., as toothbrush). Hold steady and close to camera. Toggle confidence mode if needed.
+        </div>
+        <video id="video" autoplay muted playsinline></video>
+        <canvas id="canvas"></canvas>
+        <br>
+        <button id="loadModelBtn">Load Model</button>
+        <button id="retryLoadBtn">Retry Load</button>
+        <button id="startCameraBtn">Start Camera</button>
+        <button id="testDetectBtn">Test Detection (Sample Image)</button>
+        <button id="startDetectBtn">Start Detection</button>
+        <button id="stopBtn">Stop Detection</button>
+        <button id="toggleConfidenceBtn">Toggle Confidence Mode</button>
+        <div id="status">Status: Ready. Click Load Model first.</div>
+        <div id="debug">Debug: Open console for detailed logs.</div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const loadModelBtn = document.getElementById('loadModelBtn');
+        const retryLoadBtn = document.getElementById('retryLoadBtn');
+        const startCameraBtn = document.getElementById('startCameraBtn');
+        const testDetectBtn = document.getElementById('testDetectBtn');
+        const startDetectBtn = document.getElementById('startDetectBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const toggleConfidenceBtn = document.getElementById('toggleConfidenceBtn');
+        const statusDiv = document.getElementById('status');
+        const debugDiv = document.getElementById('debug');
+
+        let model;
+        let stream;
+        let detecting = false;
+        let lastAnnounced = '';
+        let lastAnnounceTime = 0;
+        let showLowConfidence = false;
+
+        // Check WebGL support
+        function checkWebGL() {
+            try {
+                const canvas = document.createElement('canvas');
+                return !!(window.WebGLRenderingContext && canvas.getContext('webgl'));
+            } catch (e) {
+                return false;
+            }
+        }
+
+        if (!checkWebGL()) {
+            alert('WebGL not supported. Please enable WebGL in your browser or use a compatible browser.');
+            console.error('WebGL not supported.');
+        }
+
+        // Check internet connectivity
+        function checkInternet() {
+            return navigator.onLine;
+        }
+
+        // Initialize TTS
+        const synth = window.speechSynthesis;
+        function speak(text) {
+            if (!synth) {
+                console.error('Speech Synthesis not supported.');
+                return;
+            }
+            if (synth.speaking) synth.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = 1.2;
+            utterance.volume = 1;
+            synth.speak(utterance);
+            console.log('Spoke:', text);
+        }
+
+        // Load COCO-SSD model (reliable, CDN-based)
+        async function loadModel() {
+            if (!checkInternet()) {
+                alert('No internet connection. Model requires initial load. Connect and try again.');
+                statusDiv.textContent = 'Status: No internet. Connect and retry.';
+                return false;
+            }
+            try {
+                statusDiv.textContent = 'Status: Loading model...';
+                model = await cocoSsd.load();
+                console.log('COCO-SSD model loaded successfully.');
+                statusDiv.textContent = 'Status: Model loaded. Click Start Camera.';
+                return true;
+            } catch (err) {
+                console.error('Model load failed:', err);
+                statusDiv.textContent = 'Status: Model load failed. Check internet and click Retry Load.';
+                alert('Model failed to load. Ensure stable internet and retry.');
+                return false;
+            }
+        }
+
+        // Start camera
+        async function startCamera() {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    canvas.width = video.videoWidth;
+                    canvas.height = video.videoHeight;
+                    console.log('Camera started, video dimensions:', video.videoWidth, 'x', video.videoHeight);
+                    statusDiv.textContent = 'Status: Camera started. Video ready.';
+                };
+                return true;
+            } catch (err) {
+                console.error('Camera access failed:', err);
+                statusDiv.textContent = 'Status: Camera access denied. Grant permissions and try again.';
+                alert('Camera access required. Please allow and refresh.');
+                return false;
+            }
+        }
+
+        // Test detection on sample image
+        async function testDetection() {
+            if (!model) {
+                alert('Load model first.');
+                return;
+            }
+            try {
+                const img = new Image();
+                img.src = 'https://cdn.jsdelivr.net/gh/tensorflow/tfjs-models@main/coco-ssd/test-image.jpg';
+                img.onload = async () => {
+                    const predictions = await model.detect(img);
+                    console.log('Test predictions:', predictions);
+                    if (predictions.length > 0) {
+                        speak('Test successful: Detected objects');
+                        statusDiv.textContent = 'Status: Test successful - Model working.';
+                    } else {
+                        speak('Test failed: No detections');
+                        statusDiv.textContent = 'Status: Test failed - Check browser/WebGL.';
+                    }
+                };
+            } catch (err) {
+                console.error('Test detection error:', err);
+                statusDiv.textContent = 'Status: Test error.';
+            }
+        }
+
+        // Detect objects with improved logic
+        async function detectObjects() {
+            if (!detecting || !model || video.readyState !== 4) {
+                console.log('Detection skipped: Not ready (detecting:', detecting, 'model:', !!model, 'video readyState:', video.readyState, ')');
+                return;
+            }
+
+            try {
+                const predictions = await model.detect(video);
+                console.log('Predictions:', predictions);
+
+                let objects = predictions.filter(pred => pred.score > 0.4).map(pred => ({
+                    class: pred.class,
+                    score: pred.score,
+                    label: pred.score > 0.6 ? pred.class : `possibly ${pred.class}`
+                }));
+
+                if (!showLowConfidence) {
+                    objects = objects.filter(obj => obj.score > 0.6);
+                }
+
+                const uniqueObjects = [...new Set(objects.map(obj => obj.label))];
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                predictions.forEach(pred => {
+                    if (pred.score > 0.4) {
+                        const [x, y, width, height] = pred.bbox;
+                        ctx.strokeStyle = pred.score > 0.6 ? '#00FF00' : '#FFFF00';
+                        ctx.lineWidth = 2;
+                        ctx.strokeRect(x, y, width, height);
+                        ctx.fillStyle = pred.score > 0.6 ? '#00FF00' : '#FFFF00';
+                        ctx.fillText(`${pred.class} (${Math.round(pred.score * 100)}%)`, x, y - 5);
+                    }
+                });
+
+                const now = Date.now();
+                if (uniqueObjects.length > 0 && now - lastAnnounceTime > 3000) {
+                    const announcement = `Detected: ${uniqueObjects.join(', ')}`;
+                    if (announcement !== lastAnnounced) {
+                        speak(announcement);
+                        lastAnnounced = announcement;
+                        lastAnnounceTime = now;
+                        statusDiv.textContent = `Status: ${announcement}`;
+                    }
+                } else if (uniqueObjects.length === 0 && now - lastAnnounceTime > 3000) {
+                    speak('No objects detected');
+                    lastAnnounceTime = now;
+                    statusDiv.textContent = 'Status: No objects detected.';
+                }
+
+                requestAnimationFrame(detectObjects);
+            } catch (err) {
+                console.error('Detection error:', err);
+                statusDiv.textContent = 'Status: Detection error. Check console.';
+            }
+        }
+
+        // Event listeners
+        loadModelBtn.addEventListener('click', loadModel);
+        retryLoadBtn.addEventListener('click', loadModel);
+        startCameraBtn.addEventListener('click', startCamera);
+        testDetectBtn.addEventListener('click', testDetection);
+        startDetectBtn.addEventListener('click', () => {
+            if (!model) {
+                alert('Load model first.');
+                return;
+            }
+            detecting = true;
+            detectObjects();
+            statusDiv.textContent = 'Status: Detecting...';
+        });
+        stopBtn.addEventListener('click', () => {
+            detecting = false;
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                video.srcObject = null;
+            }
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            statusDiv.textContent = 'Status: Stopped.';
+            console.log('Detection stopped.');
+        });
+        toggleConfidenceBtn.addEventListener('click', () => {
+            showLowConfidence = !showLowConfidence;
+            toggleConfidenceBtn.textContent = showLowConfidence ? 'Hide Low Confidence' : 'Show Low Confidence';
+            console.log('Confidence mode:', showLowConfidence ? 'showing low' : 'hiding low');
+        });
+    </script>
+</body>
+</html>
